@@ -1,40 +1,169 @@
 -- ============================================
--- Alex Void Gang | Auto Farm + Perfect 20 + AFK
+-- Alex Void Gang | Pro Utility Suite v4.0
 -- ============================================
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local VirtualUser = game:GetService("VirtualUser")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local TweenService = game:GetService("TweenService")
+local Stats = game:GetService("Stats")
+local HttpService = game:GetService("HttpService")
 local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 local player = Players.LocalPlayer
 
+-- ============================================
+-- CONFIG
+-- ============================================
 local CONFIG = {
-    Cooldown = 4, -- Time to wait between throws
+    Cooldown = 4,
+    ApproachOffset = 14,
+    WalkThroughOffset = 3,
+    SettleTime = 0.6,
+    WalkSpeed = 14,           -- max walk speed during approach (studs/s)
+    WalkMaxTime = 3.0,        -- hard cap on the walk phase
+    ThrowWait = 6,
+    ResultWait = 10,
+    SkipInterval = 0.35,
+    PerfectValue = 1.1,
+    PanicKey = Enum.KeyCode.RightShift,
+    Theme = "Void",
 }
 
+-- ============================================
+-- STATE
+-- ============================================
 local autoFarmEnabled = false
 local afkEnabled = false
 local tapEnabled = false
 local noclipConnection = nil
+local skipThread = nil
+local meterConnection = nil
+local meterModuleCache = nil
+local sessionStart = os.clock()
+local throwCount = 0
+local lastActivity = "Idle"
 
 -- ============================================
--- 1. PERFECT 20 METER
+-- SAVE / LOAD
 -- ============================================
-local function toggleTrueAutoTap(state)
-    for _, obj in ipairs(player.PlayerScripts:GetDescendants()) do
-        if obj:IsA("ModuleScript") and obj.Name == "ThrowMeter" then
-            local ok, MeterModule = pcall(require, obj)
-            if ok and MeterModule then
-                MeterModule.TestAutoTap = state and 1.1 or nil
-            end
-            break
+local SAVE_FILE = "AlexVoidGang_config.json"
+local function saveConfig()
+    local data = {
+        afkEnabled = afkEnabled,
+        tapEnabled = tapEnabled,
+        theme = CONFIG.Theme,
+        perfectValue = CONFIG.PerfectValue,
+        panicKey = CONFIG.PanicKey.Name,
+    }
+    if writefile then
+        pcall(function() writefile(SAVE_FILE, HttpService:JSONEncode(data)) end)
+    end
+end
+local function loadConfig()
+    if not (isfile and isfile(SAVE_FILE)) then return end
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(readfile(SAVE_FILE))
+    end)
+    if ok and type(data) == "table" then
+        if data.afkEnabled ~= nil then afkEnabled = data.afkEnabled end
+        if data.tapEnabled ~= nil then tapEnabled = data.tapEnabled end
+        if data.theme and type(data.theme) == "string" then CONFIG.Theme = data.theme end
+        if data.perfectValue and type(data.perfectValue) == "number" then CONFIG.PerfectValue = data.perfectValue end
+        if data.panicKey then
+            local k = Enum.KeyCode[data.panicKey]
+            if k then CONFIG.PanicKey = k end
         end
     end
 end
+loadConfig()
 
 -- ============================================
--- 2. NOCLIP & WALK FARM
+-- THEMES
+-- ============================================
+local Themes = {
+    Void = {
+        Bg = Color3.fromRGB(17,17,22), Panel = Color3.fromRGB(24,24,31), PanelAlt = Color3.fromRGB(30,30,39),
+        Stroke = Color3.fromRGB(45,45,58), Accent = Color3.fromRGB(138,92,246), AccentDim = Color3.fromRGB(94,62,168),
+        Success = Color3.fromRGB(52,211,153), Danger = Color3.fromRGB(239,68,68),
+        Text = Color3.fromRGB(240,240,245), TextDim = Color3.fromRGB(140,140,155), TextMuted = Color3.fromRGB(90,90,105),
+        BgGrad = ColorSequence.new(Color3.fromRGB(22,22,28), Color3.fromRGB(14,14,18)),
+        PanelGrad = ColorSequence.new(Color3.fromRGB(30,30,39), Color3.fromRGB(24,24,31)),
+    },
+    Cold = {
+        Bg = Color3.fromRGB(10,18,30), Panel = Color3.fromRGB(16,26,44), PanelAlt = Color3.fromRGB(24,38,64),
+        Stroke = Color3.fromRGB(38,58,94), Accent = Color3.fromRGB(56,182,255), AccentDim = Color3.fromRGB(30,110,180),
+        Success = Color3.fromRGB(52,211,153), Danger = Color3.fromRGB(239,68,68),
+        Text = Color3.fromRGB(230,240,255), TextDim = Color3.fromRGB(140,165,200), TextMuted = Color3.fromRGB(90,110,140),
+        BgGrad = ColorSequence.new(Color3.fromRGB(14,24,40), Color3.fromRGB(8,14,22)),
+        PanelGrad = ColorSequence.new(Color3.fromRGB(24,38,64), Color3.fromRGB(16,26,44)),
+    },
+    Night = {
+        Bg = Color3.fromRGB(10,10,12), Panel = Color3.fromRGB(20,20,24), PanelAlt = Color3.fromRGB(30,30,36),
+        Stroke = Color3.fromRGB(50,50,58), Accent = Color3.fromRGB(160,160,175), AccentDim = Color3.fromRGB(100,100,115),
+        Success = Color3.fromRGB(120,200,150), Danger = Color3.fromRGB(200,100,100),
+        Text = Color3.fromRGB(220,220,225), TextDim = Color3.fromRGB(150,150,160), TextMuted = Color3.fromRGB(100,100,110),
+        BgGrad = ColorSequence.new(Color3.fromRGB(15,15,18), Color3.fromRGB(8,8,10)),
+        PanelGrad = ColorSequence.new(Color3.fromRGB(30,30,36), Color3.fromRGB(20,20,24)),
+    },
+    Green = {
+        Bg = Color3.fromRGB(10,22,15), Panel = Color3.fromRGB(18,34,24), PanelAlt = Color3.fromRGB(28,50,34),
+        Stroke = Color3.fromRGB(44,74,50), Accent = Color3.fromRGB(52,211,120), AccentDim = Color3.fromRGB(30,140,80),
+        Success = Color3.fromRGB(120,240,170), Danger = Color3.fromRGB(239,90,90),
+        Text = Color3.fromRGB(230,250,235), TextDim = Color3.fromRGB(150,190,165), TextMuted = Color3.fromRGB(100,140,115),
+        BgGrad = ColorSequence.new(Color3.fromRGB(15,30,20), Color3.fromRGB(8,15,10)),
+        PanelGrad = ColorSequence.new(Color3.fromRGB(28,50,34), Color3.fromRGB(18,34,24)),
+    },
+    Red = {
+        Bg = Color3.fromRGB(26,10,12), Panel = Color3.fromRGB(38,16,18), PanelAlt = Color3.fromRGB(56,24,26),
+        Stroke = Color3.fromRGB(88,40,44), Accent = Color3.fromRGB(239,68,68), AccentDim = Color3.fromRGB(160,44,44),
+        Success = Color3.fromRGB(240,140,140), Danger = Color3.fromRGB(255,140,90),
+        Text = Color3.fromRGB(250,235,235), TextDim = Color3.fromRGB(200,150,150), TextMuted = Color3.fromRGB(140,100,100),
+        BgGrad = ColorSequence.new(Color3.fromRGB(38,16,18), Color3.fromRGB(18,8,10)),
+        PanelGrad = ColorSequence.new(Color3.fromRGB(56,24,26), Color3.fromRGB(38,16,18)),
+    },
+}
+local Theme = Themes[CONFIG.Theme] or Themes.Void
+local function getTheme() return Themes[CONFIG.Theme] or Themes.Void end
+
+-- ============================================
+-- PERFECT 20 METER
+-- ============================================
+local function findMeterModule()
+    if meterModuleCache then return meterModuleCache end
+    for _, obj in ipairs(player.PlayerScripts:GetDescendants()) do
+        if obj:IsA("ModuleScript") and obj.Name == "ThrowMeter" then
+            local ok, m = pcall(require, obj)
+            if ok and m then
+                meterModuleCache = m
+                return m
+            end
+        end
+    end
+    return nil
+end
+local function toggleTrueAutoTap(state)
+    if meterConnection then meterConnection:Disconnect() meterConnection = nil end
+    local m = findMeterModule()
+    if not m then return end
+    if not state then
+        pcall(function() m.TestAutoTap = nil end)
+        return
+    end
+    meterConnection = RunService.Heartbeat:Connect(function()
+        local char = player.Character
+        local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp and hrp.Anchored then
+            pcall(function() m.TestAutoTap = CONFIG.PerfectValue end)
+        else
+            pcall(function() m.TestAutoTap = nil end)
+        end
+    end)
+end
+
+-- ============================================
+-- NOCLIP
 -- ============================================
 local function setNoclip(enabled)
     if noclipConnection then noclipConnection:Disconnect() noclipConnection = nil end
@@ -43,175 +172,1156 @@ local function setNoclip(enabled)
         local char = player.Character
         if not char then return end
         for _, part in ipairs(char:GetDescendants()) do
-            if part:IsA("BasePart") then 
-                part.CanCollide = false 
-                part.CanTouch = false 
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+                part.CanTouch = false
             end
         end
     end)
 end
 
-local function runAutoFarm()
-    while autoFarmEnabled do
-        local char = player.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local starter = workspace:FindFirstChild("StarterArea")
-        local line = starter and starter:FindFirstChild("CrossLine")
-        
-        if hum and hrp and line and hum.Health > 0 then
-            if not hrp.Anchored then
-                -- Teleport safely behind the line
-                local spawnPos = line.Position + Vector3.new(0, 3, 15) 
-                local plotIndex = player:GetAttribute("PlotIndex")
-                
-                if plotIndex and workspace:FindFirstChild("Plots") then
-                    local myPlot = workspace.Plots:FindFirstChild(tostring(plotIndex))
-                    if myPlot then
-                        spawnPos = myPlot.Position + Vector3.new(0, 3, 0)
-                    end
-                end
-                
-                hrp.CFrame = CFrame.new(spawnPos)
-                task.wait(0.5)
-                
-                -- Walk forward across the line
-                local targetPos = line.Position + Vector3.new(0, 0, -5) 
-                hum:MoveTo(targetPos)
-                
-                -- Wait for the walk to trigger the zone
-                task.wait(1.5)
+-- ============================================
+-- AUTO SKIP
+-- ============================================
+local SKIP_NAMES_EXACT = {
+    "Skip","skip","SkipButton","skipButton","SkipGUI","SkipGui",
+    "Continue","continue","ContinueButton","Next","next","NextButton",
+    "TapToSkip","TapToContinue","ClickToSkip","ClickToContinue","Dismiss","dismiss",
+}
+local BLOCKED_KEYWORDS = {
+    "meter","throw","power","tap","bar","gauge","accuracy","input","minigame","gameplay","hud",
+}
+local function isBlocked(guiObj)
+    local cur = guiObj
+    while cur and cur ~= playerGui do
+        local nm = (cur.Name or ""):lower()
+        for _, kw in ipairs(BLOCKED_KEYWORDS) do
+            if nm:find(kw, 1, true) then return true end
+        end
+        cur = cur.Parent
+    end
+    return false
+end
+local function isVisible(inst)
+    local cur = inst
+    while cur and cur ~= playerGui do
+        if cur:IsA("GuiObject") and not cur.Visible then return false end
+        cur = cur.Parent
+    end
+    return true
+end
+local function meterIsOnScreen()
+    for _, d in ipairs(playerGui:GetDescendants()) do
+        if d:IsA("GuiObject") and d.Visible then
+            local nm = d.Name:lower()
+            if nm:find("meter",1,true) or nm:find("throw",1,true) or nm:find("power",1,true) then
+                return true
             end
-            
-            -- Wait for the game to finish the throw (unanchor)
-            local timeout = os.clock() + 10
-            while hrp.Anchored and os.clock() < timeout do
-                task.wait(0.2)
-            end
-            
-            task.wait(CONFIG.Cooldown) 
-        else
-            task.wait(1)
         end
     end
+    return false
 end
+local function trySkipOnce()
+    if meterIsOnScreen() then return false end
+    for _, guiObj in ipairs(playerGui:GetDescendants()) do
+        if guiObj:IsA("TextButton") or guiObj:IsA("ImageButton") then
+            if not isBlocked(guiObj) and isVisible(guiObj) then
+                local nm = guiObj.Name
+                local match = false
+                for _, s in ipairs(SKIP_NAMES_EXACT) do
+                    if nm == s then match = true break end
+                end
+                if match then
+                    pcall(function() guiObj:Click() end)
+                    pcall(function()
+                        local pos = guiObj.AbsolutePosition
+                        local size = guiObj.AbsoluteSize
+                        local center = Vector2.new(pos.X + size.X/2, pos.Y + size.Y/2)
+                        VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 0)
+                        VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, false, game, 0)
+                    end)
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+local function startAutoSkip()
+    if skipThread then return end
+    skipThread = task.spawn(function()
+        while autoFarmEnabled do
+            trySkipOnce()
+            task.wait(0.15)
+            trySkipOnce()
+            task.wait(CONFIG.SkipInterval)
+        end
+    end)
+end
+local function stopAutoSkip() skipThread = nil end
 
+-- ============================================
+-- WALK FARM (slow & reliable)
+-- ============================================
+local function getThrowLine()
+    local starter = workspace:FindFirstChild("StarterArea")
+    return starter and starter:FindFirstChild("CrossLine")
+end
+local function getChar()
+    local char = player.Character
+    local hum  = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+    return char, hum, hrp
+end
+local function runAutoFarm()
+    while autoFarmEnabled do
+        local char, hum, hrp = getChar()
+        local line = getThrowLine()
+        if not (hum and hrp and hum.Health > 0) then task.wait(1) continue end
+        if not line then
+            lastActivity = "Waiting for CrossLine"
+            task.wait(2) continue
+        end
+        if hrp.Anchored then task.wait(0.3) continue end
+
+        local lineCF  = line.CFrame
+        local behind  = lineCF.Position - (lineCF.LookVector * CONFIG.ApproachOffset) + Vector3.new(0, 3, 0)
+        local forward = lineCF.Position + (lineCF.LookVector * CONFIG.WalkThroughOffset)
+
+        if (hrp.Position - behind).Magnitude > 6 then
+            lastActivity = "Teleporting to line"
+            hrp.CFrame = CFrame.new(behind)
+        end
+
+        -- settle after teleport
+        local settleStart = os.clock()
+        while (hrp.AssemblyLinearVelocity.Magnitude > 1 or hrp.Anchored)
+              and os.clock() - settleStart < CONFIG.SettleTime + 0.6 do
+            task.wait(0.05)
+        end
+        task.wait(CONFIG.SettleTime)
+
+        -- SLOW WALK: force humanoid walk speed and step toward the line.
+        -- Stop early if we're already anchored (game detected us).
+        lastActivity = "Walking (slow)"
+        local oldWS = hum.WalkSpeed
+        hum.WalkSpeed = math.min(oldWS, CONFIG.WalkSpeed)
+        local walkStart = os.clock()
+        while os.clock() - walkStart < CONFIG.WalkMaxTime do
+            if hrp.Anchored then break end
+            if (hrp.Position - forward).Magnitude < 2 then break end
+            hum:MoveTo(forward)
+            task.wait(0.08)
+        end
+        hum.WalkSpeed = oldWS
+
+        -- If we reached target but game hasn't anchored yet, nudge forward
+        -- in tiny hops so we cross the trigger without overshooting.
+        if not hrp.Anchored then
+            lastActivity = "Nudging into zone"
+            for i = 1, 6 do
+                if hrp.Anchored then break end
+                local dir = (forward - hrp.Position)
+                if dir.Magnitude < 0.5 then break end
+                hrp.CFrame = hrp.CFrame + dir.Unit * 1.0
+                task.wait(0.12)
+            end
+        end
+
+        lastActivity = "Waiting for throw"
+        local t = os.clock() + CONFIG.ThrowWait
+        while not hrp.Anchored and os.clock() < t do task.wait(0.1) end
+
+        if hrp.Anchored then
+            lastActivity = "Throwing..."
+            throwCount = throwCount + 1
+        else
+            -- didn't register — back up and retry so we don't loop in place
+            lastActivity = "Missed zone, retrying"
+            hrp.CFrame = CFrame.new(behind)
+            task.wait(0.6)
+        end
+
+        t = os.clock() + CONFIG.ResultWait
+        while hrp.Anchored and os.clock() < t do task.wait(0.2) end
+
+        lastActivity = "Cooldown"
+        task.wait(CONFIG.Cooldown)
+    end
+end
 local function startAutoFarm()
     if autoFarmEnabled then return end
     autoFarmEnabled = true
     setNoclip(true)
+    startAutoSkip()
     task.spawn(runAutoFarm)
 end
-
 local function stopAutoFarm()
     autoFarmEnabled = false
     setNoclip(false)
+    stopAutoSkip()
+    lastActivity = "Idle"
 end
 
 -- ============================================
--- 3. GUI CREATION
+-- UI HELPERS
 -- ============================================
-local existing = playerGui:FindFirstChild("AlexVoidGangGui")
-if existing then existing:Destroy() end
+local function corner(inst, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 8)
+    c.Parent = inst
+    return c
+end
+local function stroke(inst, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color or Theme.Stroke
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = inst
+    return s
+end
+local function tween(inst, props, dur, style, dir)
+    local t = TweenService:Create(inst, TweenInfo.new(
+        dur or 0.18, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out
+    ), props)
+    t:Play()
+    return t
+end
 
+-- ============================================
+-- GUI (CoreGui-first + guard)
+-- ============================================
 local gui = Instance.new("ScreenGui")
 gui.Name = "AlexVoidGangGui"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
-gui.Parent = playerGui
+gui.DisplayOrder = 2147483647
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+local parentedToCore = false
+pcall(function() gui.Parent = game:GetService("CoreGui") parentedToCore = true end)
+if not parentedToCore then
+    local existing = playerGui:FindFirstChild("AlexVoidGangGui")
+    if existing then existing:Destroy() end
+    gui.Parent = playerGui
+end
 
+-- GUI guard
+task.spawn(function()
+    while gui.Parent do
+        if not gui.Enabled then gui.Enabled = true end
+        if gui.DisplayOrder < 2147483647 then gui.DisplayOrder = 2147483647 end
+        if not gui.Parent then
+            if parentedToCore then
+                pcall(function() gui.Parent = game:GetService("CoreGui") end)
+            else
+                pcall(function() gui.Parent = playerGui end)
+            end
+        end
+        task.wait(0.1)
+    end
+end)
+
+-- Floating toggle
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.fromOffset(44, 44)
-toggleBtn.Position = UDim2.new(0, 15, 0, 70)
-toggleBtn.BackgroundColor3 = Color3.fromRGB(160, 60, 255)
-toggleBtn.Text = "A"
-toggleBtn.TextColor3 = Color3.new(1,1,1)
+toggleBtn.Size = UDim2.fromOffset(46, 46)
+toggleBtn.Position = UDim2.new(0, 18, 0, 140)
+toggleBtn.BackgroundColor3 = Theme.Accent
+toggleBtn.Text = "AV"
+toggleBtn.TextColor3 = Theme.Text
 toggleBtn.Font = Enum.Font.GothamBold
-toggleBtn.TextSize = 20
+toggleBtn.TextSize = 16
+toggleBtn.AutoButtonColor = false
+toggleBtn.ZIndex = 5
 toggleBtn.Parent = gui
-Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(1, 0)
+corner(toggleBtn, 12)
+stroke(toggleBtn, Theme.AccentDim, 1.5)
+local toggleGrad = Instance.new("UIGradient")
+toggleGrad.Color = ColorSequence.new(Theme.Accent, Theme.AccentDim)
+toggleGrad.Rotation = 135
+toggleGrad.Parent = toggleBtn
 
+-- Main panel
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(260, 260)
-main.Position = UDim2.new(0.5, -130, 0.5, -130)
-main.BackgroundColor3 = Color3.fromRGB(20, 10, 35)
+main.Size = UDim2.fromOffset(320, 480)
+main.Position = UDim2.new(0.5, -160, 0.5, -240)
+main.BackgroundColor3 = Theme.Bg
+main.BorderSizePixel = 0
 main.Visible = true
+main.Active = true
+main.ZIndex = 2
 main.Parent = gui
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
-local stroke = Instance.new("UIStroke", main)
-stroke.Color = Color3.fromRGB(160, 60, 255)
-stroke.Thickness = 2
+corner(main, 14)
+stroke(main, Theme.Stroke, 1)
+local mainGrad = Instance.new("UIGradient")
+mainGrad.Color = getTheme().BgGrad
+mainGrad.Rotation = 90
+mainGrad.Parent = main
 
+-- Title bar
+local titleBar = Instance.new("Frame")
+titleBar.Size = UDim2.new(1, 0, 0, 48)
+titleBar.BackgroundColor3 = Theme.Panel
+titleBar.BorderSizePixel = 0
+titleBar.ZIndex = 3
+titleBar.Parent = main
+corner(titleBar, 14)
+local titleFix = Instance.new("Frame")
+titleFix.Size = UDim2.new(1, 0, 0, 14)
+titleFix.Position = UDim2.new(0, 0, 1, -14)
+titleFix.BackgroundColor3 = Theme.Panel
+titleFix.BorderSizePixel = 0
+titleFix.ZIndex = 3
+titleFix.Parent = titleBar
+local titleGrad = Instance.new("UIGradient")
+titleGrad.Color = getTheme().PanelGrad
+titleGrad.Rotation = 90
+titleGrad.Parent = titleBar
+
+local accentStrip = Instance.new("Frame")
+accentStrip.Size = UDim2.new(0, 3, 0, 22)
+accentStrip.Position = UDim2.new(0, 16, 0.5, -11)
+accentStrip.BackgroundColor3 = Theme.Accent
+accentStrip.BorderSizePixel = 0
+accentStrip.ZIndex = 4
+accentStrip.Parent = titleBar
+corner(accentStrip, 2)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -70, 0, 20)
+titleLbl.Position = UDim2.new(0, 26, 0, 12)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "ALEX VOID GANG"
+titleLbl.TextColor3 = Theme.Text
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 14
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.ZIndex = 4
+titleLbl.Parent = titleBar
+
+local subtitleLbl = Instance.new("TextLabel")
+subtitleLbl.Size = UDim2.new(1, -70, 0, 14)
+subtitleLbl.Position = UDim2.new(0, 26, 0, 26)
+subtitleLbl.BackgroundTransparency = 1
+subtitleLbl.Text = "Pro Utility Suite v4"
+subtitleLbl.TextColor3 = Theme.TextMuted
+subtitleLbl.Font = Enum.Font.GothamMedium
+subtitleLbl.TextSize = 11
+subtitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+subtitleLbl.ZIndex = 4
+subtitleLbl.Parent = titleBar
+
+local statusDot = Instance.new("Frame")
+statusDot.Size = UDim2.fromOffset(8, 8)
+statusDot.Position = UDim2.new(1, -24, 0, 20)
+statusDot.BackgroundColor3 = Theme.TextMuted
+statusDot.BorderSizePixel = 0
+statusDot.ZIndex = 4
+statusDot.Parent = titleBar
+corner(statusDot, 4)
+local statusGlow = stroke(statusDot, Theme.TextMuted, 2, 0.5)
+
+-- ============================================
+-- TABS
+-- ============================================
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -28, 0, 34)
+tabBar.Position = UDim2.fromOffset(14, 56)
+tabBar.BackgroundColor3 = Theme.Panel
+tabBar.BorderSizePixel = 0
+tabBar.ZIndex = 3
+tabBar.Parent = main
+corner(tabBar, 8)
+stroke(tabBar, Theme.Stroke, 1)
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 4)
+tabLayout.Parent = tabBar
+local tabPad = Instance.new("UIPadding")
+tabPad.PaddingLeft = UDim.new(0, 4)
+tabPad.PaddingRight = UDim.new(0, 4)
+tabPad.PaddingTop = UDim.new(0, 4)
+tabPad.PaddingBottom = UDim.new(0, 4)
+tabPad.Parent = tabBar
+
+local tabButtons = {}
+local tabContents = {}
+local activeTab = "Main"
+
+local function makeTab(id, label)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1/3, -4, 1, 0)
+    b.BackgroundColor3 = Theme.PanelAlt
+    b.Text = label
+    b.TextColor3 = Theme.TextDim
+    b.Font = Enum.Font.GothamMedium
+    b.TextSize = 12
+    b.AutoButtonColor = false
+    b.ZIndex = 4
+    b.Parent = tabBar
+    corner(b, 6)
+    tabButtons[id] = b
+    return b
+end
+
+local function makeContent(id)
+    local c = Instance.new("Frame")
+    c.Name = id .. "Tab"
+    c.Size = UDim2.new(1, -28, 1, -110)
+    c.Position = UDim2.fromOffset(14, 98)
+    c.BackgroundTransparency = 1
+    c.ZIndex = 3
+    c.Visible = false
+    c.Parent = main
+    tabContents[id] = c
+    return c
+end
+
+local function showTab(id)
+    activeTab = id
+    for k, c in pairs(tabContents) do c.Visible = (k == id) end
+    for k, b in pairs(tabButtons) do
+        if k == id then
+            tween(b, { BackgroundColor3 = Theme.Accent, TextColor3 = Theme.Text }, 0.15)
+        else
+            tween(b, { BackgroundColor3 = Theme.PanelAlt, TextColor3 = Theme.TextDim }, 0.15)
+        end
+    end
+end
+
+makeTab("Main", "Main")
+makeTab("Info", "Info")
+makeTab("Config", "Config")
+makeContent("Main")
+makeContent("Info")
+makeContent("Config")
+
+for id, b in pairs(tabButtons) do
+    b.MouseButton1Click:Connect(function() showTab(id) end)
+end
+
+-- ============================================
+-- MAIN TAB
+-- ============================================
+local function makeRow(parent, text, y, icon)
+    local row = Instance.new("TextButton")
+    row.Size = UDim2.new(1, 0, 0, 52)
+    row.Position = UDim2.fromOffset(0, y)
+    row.BackgroundColor3 = Theme.Panel
+    row.AutoButtonColor = false
+    row.Text = ""
+    row.ZIndex = 4
+    row.Parent = parent
+    corner(row, 10)
+    stroke(row, Theme.Stroke, 1)
+    local g = Instance.new("UIGradient")
+    g.Color = getTheme().PanelGrad
+    g.Rotation = 90
+    g.Parent = row
+
+    local iconBox = Instance.new("Frame")
+    iconBox.Size = UDim2.fromOffset(30, 30)
+    iconBox.Position = UDim2.new(0, 12, 0.5, -15)
+    iconBox.BackgroundColor3 = Theme.PanelAlt
+    iconBox.BorderSizePixel = 0
+    iconBox.ZIndex = 5
+    iconBox.Parent = row
+    corner(iconBox, 7)
+    stroke(iconBox, Theme.Stroke, 1)
+    local iconLbl = Instance.new("TextLabel")
+    iconLbl.Size = UDim2.fromScale(1, 1)
+    iconLbl.BackgroundTransparency = 1
+    iconLbl.Text = icon or "•"
+    iconLbl.TextColor3 = Theme.TextDim
+    iconLbl.Font = Enum.Font.GothamBold
+    iconLbl.TextSize = 14
+    iconLbl.ZIndex = 5
+    iconLbl.Parent = iconBox
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -120, 0, 16)
+    lbl.Position = UDim2.new(0, 52, 0, 9)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = Theme.Text
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextSize = 13
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.ZIndex = 5
+    lbl.Parent = row
+
+    local statusLbl = Instance.new("TextLabel")
+    statusLbl.Size = UDim2.new(1, -120, 0, 14)
+    statusLbl.Position = UDim2.new(0, 52, 0, 27)
+    statusLbl.BackgroundTransparency = 1
+    statusLbl.Text = "OFF"
+    statusLbl.TextColor3 = Theme.TextMuted
+    statusLbl.Font = Enum.Font.GothamMedium
+    statusLbl.TextSize = 11
+    statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+    statusLbl.ZIndex = 5
+    statusLbl.Parent = row
+
+    local pill = Instance.new("Frame")
+    pill.Size = UDim2.fromOffset(38, 20)
+    pill.Position = UDim2.new(1, -50, 0.5, -10)
+    pill.BackgroundColor3 = Theme.PanelAlt
+    pill.BorderSizePixel = 0
+    pill.ZIndex = 5
+    pill.Parent = row
+    corner(pill, 10)
+    stroke(pill, Theme.Stroke, 1)
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(14, 14)
+    knob.Position = UDim2.new(0, 3, 0.5, -7)
+    knob.BackgroundColor3 = Theme.TextMuted
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 6
+    knob.Parent = pill
+    corner(knob, 7)
+
+    local function setOn(on)
+        if on then
+            tween(pill, { BackgroundColor3 = Theme.Accent }, 0.2)
+            tween(knob, { Position = UDim2.new(1, -17, 0.5, -7), BackgroundColor3 = Theme.Text }, 0.2)
+            statusLbl.Text = "ON"; statusLbl.TextColor3 = Theme.Success
+        else
+            tween(pill, { BackgroundColor3 = Theme.PanelAlt }, 0.2)
+            tween(knob, { Position = UDim2.new(0, 3, 0.5, -7), BackgroundColor3 = Theme.TextMuted }, 0.2)
+            statusLbl.Text = "OFF"; statusLbl.TextColor3 = Theme.TextMuted
+        end
+    end
+
+    row.MouseEnter:Connect(function() tween(row, { BackgroundColor3 = Theme.PanelAlt }, 0.12) end)
+    row.MouseLeave:Connect(function() tween(row, { BackgroundColor3 = Theme.Panel }, 0.12) end)
+    row.MouseButton1Down:Connect(function() tween(row, { BackgroundColor3 = Theme.PanelAlt }, 0.08) end)
+    row.MouseButton1Up:Connect(function() tween(row, { BackgroundColor3 = Theme.Panel }, 0.08) end)
+
+    return row, setOn
+end
+
+local mainTab = tabContents.Main
+local farmRow, farmSet = makeRow(mainTab, "Auto Farm", 0, "▶")
+local afkRow,  afkSet  = makeRow(mainTab, "AFK Mode", 60, "☾")
+local tapRow,  tapSet  = makeRow(mainTab, "Perfect 20", 120, "◎")
+
+local actBar = Instance.new("Frame")
+actBar.Size = UDim2.new(1, 0, 0, 34)
+actBar.Position = UDim2.fromOffset(0, 184)
+actBar.BackgroundColor3 = Theme.Panel
+actBar.BorderSizePixel = 0
+actBar.ZIndex = 4
+actBar.Parent = mainTab
+corner(actBar, 8)
+stroke(actBar, Theme.Stroke, 1)
+local actLbl = Instance.new("TextLabel")
+actLbl.Size = UDim2.new(1, -20, 1, 0)
+actLbl.Position = UDim2.fromOffset(10, 0)
+actLbl.BackgroundTransparency = 1
+actLbl.Text = "◉ Idle"
+actLbl.TextColor3 = Theme.TextDim
+actLbl.Font = Enum.Font.GothamMedium
+actLbl.TextSize = 11
+actLbl.TextXAlignment = Enum.TextXAlignment.Left
+actLbl.ZIndex = 5
+actLbl.Parent = actBar
+
+local throwBar = Instance.new("Frame")
+throwBar.Size = UDim2.new(1, 0, 0, 34)
+throwBar.Position = UDim2.fromOffset(0, 226)
+throwBar.BackgroundColor3 = Theme.Panel
+throwBar.BorderSizePixel = 0
+throwBar.ZIndex = 4
+throwBar.Parent = mainTab
+corner(throwBar, 8)
+stroke(throwBar, Theme.Stroke, 1)
+local throwLbl = Instance.new("TextLabel")
+throwLbl.Size = UDim2.new(1, -20, 1, 0)
+throwLbl.Position = UDim2.fromOffset(10, 0)
+throwLbl.BackgroundTransparency = 1
+throwLbl.Text = "Throws: 0"
+throwLbl.TextColor3 = Theme.TextDim
+throwLbl.Font = Enum.Font.GothamMedium
+throwLbl.TextSize = 11
+throwLbl.TextXAlignment = Enum.TextXAlignment.Left
+throwLbl.ZIndex = 5
+throwLbl.Parent = throwBar
+
+-- ============================================
+-- INFO TAB
+-- ============================================
+local infoTab = tabContents.Info
+
+local card = Instance.new("Frame")
+card.Size = UDim2.new(1, 0, 0, 110)
+card.BackgroundColor3 = Theme.Panel
+card.BorderSizePixel = 0
+card.ZIndex = 4
+card.Parent = infoTab
+corner(card, 10)
+stroke(card, Theme.Stroke, 1)
+local cardGrad = Instance.new("UIGradient")
+cardGrad.Color = getTheme().PanelGrad
+cardGrad.Rotation = 90
+cardGrad.Parent = card
+
+local avatarFrame = Instance.new("Frame")
+avatarFrame.Size = UDim2.fromOffset(70, 70)
+avatarFrame.Position = UDim2.fromOffset(12, 20)
+avatarFrame.BackgroundColor3 = Theme.PanelAlt
+avatarFrame.BorderSizePixel = 0
+avatarFrame.ZIndex = 5
+avatarFrame.Parent = card
+corner(avatarFrame, 35)
+stroke(avatarFrame, Theme.Accent, 2)
+
+local avatarImg = Instance.new("ImageLabel")
+avatarImg.Size = UDim2.fromScale(1, 1)
+avatarImg.BackgroundTransparency = 1
+avatarImg.Image = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=150&h=150"
+avatarImg.ZIndex = 6
+avatarImg.Parent = avatarFrame
+corner(avatarImg, 35)
+
+local nameLbl = Instance.new("TextLabel")
+nameLbl.Size = UDim2.new(1, -100, 0, 22)
+nameLbl.Position = UDim2.fromOffset(94, 20)
+nameLbl.BackgroundTransparency = 1
+nameLbl.Text = player.DisplayName
+nameLbl.TextColor3 = Theme.Text
+nameLbl.Font = Enum.Font.GothamBold
+nameLbl.TextSize = 16
+nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+nameLbl.ZIndex = 5
+nameLbl.Parent = card
+
+local userLbl = Instance.new("TextLabel")
+userLbl.Size = UDim2.new(1, -100, 0, 16)
+userLbl.Position = UDim2.fromOffset(94, 42)
+userLbl.BackgroundTransparency = 1
+userLbl.Text = "@" .. player.Name
+userLbl.TextColor3 = Theme.TextDim
+userLbl.Font = Enum.Font.GothamMedium
+userLbl.TextSize = 11
+userLbl.TextXAlignment = Enum.TextXAlignment.Left
+userLbl.ZIndex = 5
+userLbl.Parent = card
+
+local gameLbl = Instance.new("TextLabel")
+gameLbl.Size = UDim2.new(1, -100, 0, 16)
+gameLbl.Position = UDim2.fromOffset(94, 60)
+gameLbl.BackgroundTransparency = 1
+gameLbl.Text = "Game: " .. game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name
+gameLbl.TextColor3 = Theme.TextDim
+gameLbl.Font = Enum.Font.GothamMedium
+gameLbl.TextSize = 11
+gameLbl.TextXAlignment = Enum.TextXAlignment.Left
+gameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+gameLbl.ZIndex = 5
+gameLbl.Parent = card
+
+local placeLbl = Instance.new("TextLabel")
+placeLbl.Size = UDim2.new(1, -100, 0, 16)
+placeLbl.Position = UDim2.fromOffset(94, 78)
+placeLbl.BackgroundTransparency = 1
+placeLbl.Text = "PlaceID: " .. tostring(game.PlaceId)
+placeLbl.TextColor3 = Theme.TextMuted
+placeLbl.Font = Enum.Font.GothamMedium
+placeLbl.TextSize = 10
+placeLbl.TextXAlignment = Enum.TextXAlignment.Left
+placeLbl.ZIndex = 5
+placeLbl.Parent = card
+
+-- stats row
+local statsFrame = Instance.new("Frame")
+statsFrame.Size = UDim2.new(1, 0, 0, 70)
+statsFrame.Position = UDim2.fromOffset(0, 122)
+statsFrame.BackgroundColor3 = Theme.Panel
+statsFrame.BorderSizePixel = 0
+statsFrame.ZIndex = 4
+statsFrame.Parent = infoTab
+corner(statsFrame, 10)
+stroke(statsFrame, Theme.Stroke, 1)
+
+local statsList = Instance.new("UIListLayout")
+statsList.FillDirection = Enum.FillDirection.Vertical
+statsList.Padding = UDim.new(0, 2)
+statsList.Parent = statsFrame
+local statsPad = Instance.new("UIPadding")
+statsPad.PaddingLeft = UDim.new(0, 12)
+statsPad.PaddingTop = UDim.new(0, 8)
+statsPad.Parent = statsFrame
+
+local function makeInfoLine(txt)
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, -24, 0, 16)
+    l.BackgroundTransparency = 1
+    l.Text = txt
+    l.TextColor3 = Theme.TextDim
+    l.Font = Enum.Font.GothamMedium
+    l.TextSize = 11
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.ZIndex = 5
+    l.Parent = statsFrame
+    return l
+end
+local fpsLine  = makeInfoLine("FPS: --")
+local pingLine = makeInfoLine("Ping: -- ms")
+local timeLine = makeInfoLine("Playtime: 0:00")
+local memLine  = makeInfoLine("Memory: -- MB")
+
+-- ============================================
+-- CONFIG TAB
+-- ============================================
+local configTab = tabContents.Config
+
+local function makeSection(parent, titleText, y)
+    local s = Instance.new("TextLabel")
+    s.Size = UDim2.new(1, 0, 0, 16)
+    s.Position = UDim2.fromOffset(0, y)
+    s.BackgroundTransparency = 1
+    s.Text = titleText
+    s.TextColor3 = Theme.TextMuted
+    s.Font = Enum.Font.GothamBold
+    s.TextSize = 10
+    s.TextXAlignment = Enum.TextXAlignment.Left
+    s.ZIndex = 5
+    s.Parent = parent
+    return s
+end
+
+makeSection(configTab, "ACTIONS", 0)
+
+local saveBtn = Instance.new("TextButton")
+saveBtn.Size = UDim2.new(1, 0, 0, 40)
+saveBtn.Position = UDim2.fromOffset(0, 22)
+saveBtn.BackgroundColor3 = Theme.Accent
+saveBtn.Text = "💾  Save Configuration"
+saveBtn.TextColor3 = Theme.Text
+saveBtn.Font = Enum.Font.GothamBold
+saveBtn.TextSize = 13
+saveBtn.AutoButtonColor = false
+saveBtn.ZIndex = 4
+saveBtn.Parent = configTab
+corner(saveBtn, 10)
+stroke(saveBtn, Theme.AccentDim, 1)
+saveBtn.MouseButton1Click:Connect(function()
+    saveConfig()
+    -- also persist theme by re-applying it later after restart
+    toast("Configuration saved", Theme.Success)
+end)
+
+local resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(1, 0, 0, 36)
+resetBtn.Position = UDim2.fromOffset(0, 68)
+resetBtn.BackgroundColor3 = Theme.Panel
+resetBtn.Text = "↺  Reset to Defaults"
+resetBtn.TextColor3 = Theme.Danger
+resetBtn.Font = Enum.Font.GothamMedium
+resetBtn.TextSize = 12
+resetBtn.AutoButtonColor = false
+resetBtn.ZIndex = 4
+resetBtn.Parent = configTab
+corner(resetBtn, 10)
+stroke(resetBtn, Theme.Stroke, 1)
+resetBtn.MouseButton1Click:Connect(function()
+    if writefile and isfile and isfile(SAVE_FILE) then
+        pcall(function() delfile(SAVE_FILE) end)
+    end
+    toast("Reset — reload to apply", Theme.Danger)
+end)
+
+makeSection(configTab, "THEME", 122)
+
+local themeGrid = Instance.new("Frame")
+themeGrid.Size = UDim2.new(1, 0, 0, 90)
+themeGrid.Position = UDim2.fromOffset(0, 144)
+themeGrid.BackgroundTransparency = 1
+themeGrid.ZIndex = 4
+themeGrid.Parent = configTab
+local gridLayout = Instance.new("UIGridLayout")
+gridLayout.CellSize = UDim2.new(1/3, -6, 0, 40)
+gridLayout.CellPadding = UDim2.new(0, 6, 0, 6)
+gridLayout.Parent = themeGrid
+
+local themeOrder = {"Void","Cold","Night","Green","Red"}
+local themeSwatches = {}
+local function makeThemeBtn(id)
+    local data = Themes[id]
+    local b = Instance.new("TextButton")
+    b.BackgroundColor3 = data.Panel
+    b.Text = id
+    b.TextColor3 = data.Text
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 11
+    b.AutoButtonColor = false
+    b.ZIndex = 5
+    b.Parent = themeGrid
+    corner(b, 8)
+    local st = stroke(b, data.Accent, 2)
+    -- small accent dot
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.fromOffset(6, 6)
+    dot.Position = UDim2.new(1, -12, 0, 6)
+    dot.BackgroundColor3 = data.Accent
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 6
+    dot.Parent = b
+    corner(dot, 3)
+    themeSwatches[id] = {btn = b, stroke = st}
+    b.MouseButton1Click:Connect(function()
+        applyTheme(id)
+    end)
+end
+for _, id in ipairs(themeOrder) do makeThemeBtn(id) end
+
+-- ============================================
+-- THEME APPLY
+-- ============================================
+local function applyTheme(id)
+    if not Themes[id] then return end
+    CONFIG.Theme = id
+    Theme = Themes[id]
+
+    -- Colors
+    main.BackgroundColor3 = Theme.Bg
+    mainGrad.Color = Theme.BgGrad
+
+    titleBar.BackgroundColor3 = Theme.Panel
+    titleFix.BackgroundColor3 = Theme.Panel
+    titleGrad.Color = Theme.PanelGrad
+    accentStrip.BackgroundColor3 = Theme.Accent
+
+    titleLbl.TextColor3 = Theme.Text
+    subtitleLbl.TextColor3 = Theme.TextMuted
+    statusDot.BackgroundColor3 = autoFarmEnabled and Theme.Success or Theme.TextMuted
+    statusGlow.Color = autoFarmEnabled and Theme.Success or Theme.TextMuted
+
+    tabBar.BackgroundColor3 = Theme.Panel
+    for k, b in pairs(tabButtons) do
+        if k == activeTab then
+            b.BackgroundColor3 = Theme.Accent
+            b.TextColor3 = Theme.Text
+        else
+            b.BackgroundColor3 = Theme.PanelAlt
+            b.TextColor3 = Theme.TextDim
+        end
+    end
+
+    toggleBtn.BackgroundColor3 = Theme.Accent
+    toggleGrad.Color = ColorSequence.new(Theme.Accent, Theme.AccentDim)
+
+    -- Update all descendants that use Theme.* by re-walking common spots
+    for _, obj in ipairs(main:GetDescendants()) do
+        if obj:IsA("Frame") or obj:IsA("TextButton") or obj:IsA("TextLabel") then
+            -- Only touch ones we named ourselves (safe)
+        end
+    end
+
+    -- Specific known panels
+    actBar.BackgroundColor3 = Theme.Panel
+    throwBar.BackgroundColor3 = Theme.Panel
+    actLbl.TextColor3 = Theme.TextDim
+    throwLbl.TextColor3 = Theme.TextDim
+
+    card.BackgroundColor3 = Theme.Panel
+    cardGrad.Color = Theme.PanelGrad
+    avatarFrame.BackgroundColor3 = Theme.PanelAlt
+    statsFrame.BackgroundColor3 = Theme.Panel
+
+    saveBtn.BackgroundColor3 = Theme.Accent
+    resetBtn.BackgroundColor3 = Theme.Panel
+
+    for id, refs in pairs(themeSwatches) do
+        local d = Themes[id]
+        refs.btn.BackgroundColor3 = d.Panel
+        refs.btn.TextColor3 = d.Text
+        refs.stroke.Color = (id == CONFIG.Theme) and d.Accent or d.Stroke
+        refs.stroke.Thickness = (id == CONFIG.Theme) and 2 or 1
+    end
+
+    -- Update slider accent
+    sliderFill.BackgroundColor3 = Theme.Accent
+    sliderKnob.BackgroundColor3 = Theme.Text
+
+    toast("Theme: " .. id, Theme.Accent)
+end
+
+-- expose to the button handler above (declared later)
+local _applyThemeRef = applyTheme
+applyTheme = function(id) _applyThemeRef(id) end
+
+-- re-bind swatch buttons to use final applyTheme
+for _, id in ipairs(themeOrder) do
+    local refs = themeSwatches[id]
+    refs.btn.MouseButton1Click:Connect(function()
+        -- remove old connections won't work; instead just call
+        _applyThemeRef(id)
+    end)
+end
+
+-- ============================================
+-- PERFECT VALUE SLIDER (in Config)
+-- ============================================
+makeSection(configTab, "PERFECT VALUE", 244)
+
+local sliderBox = Instance.new("Frame")
+sliderBox.Size = UDim2.new(1, 0, 0, 44)
+sliderBox.Position = UDim2.fromOffset(0, 266)
+sliderBox.BackgroundColor3 = Theme.Panel
+sliderBox.BorderSizePixel = 0
+sliderBox.ZIndex = 4
+sliderBox.Parent = configTab
+corner(sliderBox, 8)
+stroke(sliderBox, Theme.Stroke, 1)
+
+local sliderLbl = Instance.new("TextLabel")
+sliderLbl.Size = UDim2.new(1, -20, 0, 16)
+sliderLbl.Position = UDim2.fromOffset(10, 4)
+sliderLbl.BackgroundTransparency = 1
+sliderLbl.Text = string.format("Perfect Value: %.2f", CONFIG.PerfectValue)
+sliderLbl.TextColor3 = Theme.TextDim
+sliderLbl.Font = Enum.Font.GothamMedium
+sliderLbl.TextSize = 10
+sliderLbl.TextXAlignment = Enum.TextXAlignment.Left
+sliderLbl.ZIndex = 5
+sliderLbl.Parent = sliderBox
+
+local sliderTrack = Instance.new("Frame")
+sliderTrack.Size = UDim2.new(1, -20, 0, 4)
+sliderTrack.Position = UDim2.new(0, 10, 1, -14)
+sliderTrack.BackgroundColor3 = Theme.PanelAlt
+sliderTrack.BorderSizePixel = 0
+sliderTrack.ZIndex = 5
+sliderTrack.Parent = sliderBox
+corner(sliderTrack, 2)
+
+local sliderFill = Instance.new("Frame")
+sliderFill.Size = UDim2.new(0.5, 0, 1, 0)
+sliderFill.BackgroundColor3 = Theme.Accent
+sliderFill.BorderSizePixel = 0
+sliderFill.ZIndex = 5
+sliderFill.Parent = sliderTrack
+corner(sliderFill, 2)
+
+local sliderKnob = Instance.new("Frame")
+sliderKnob.Size = UDim2.fromOffset(10, 10)
+sliderKnob.Position = UDim2.new(0.5, -5, 0.5, -5)
+sliderKnob.BackgroundColor3 = Theme.Text
+sliderKnob.BorderSizePixel = 0
+sliderKnob.ZIndex = 6
+sliderKnob.Parent = sliderTrack
+corner(sliderKnob, 5)
+
+local sliderDragging = false
+local sliderMin, sliderMax = 0, 2
+sliderTrack.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        sliderDragging = true
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if sliderDragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+    or input.UserInputType == Enum.UserInputType.Touch) then
+        local rel = math.clamp((input.Position.X - sliderTrack.AbsolutePosition.X) / sliderTrack.AbsoluteSize.X, 0, 1)
+        sliderFill.Size = UDim2.new(rel, 0, 1, 0)
+        sliderKnob.Position = UDim2.new(rel, -5, 0.5, -5)
+        local val = sliderMin + (sliderMax - sliderMin) * rel
+        CONFIG.PerfectValue = math.floor(val * 100) / 100
+        sliderLbl.Text = string.format("Perfect Value: %.2f", CONFIG.PerfectValue)
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        sliderDragging = false
+    end
+end)
+
+-- Footer
+local footer = Instance.new("TextLabel")
+footer.Size = UDim2.new(1, -28, 0, 16)
+footer.Position = UDim2.new(0, 14, 1, -22)
+footer.BackgroundTransparency = 1
+footer.Text = "v4.0 · [RightShift] hide UI"
+footer.TextColor3 = Theme.TextMuted
+footer.Font = Enum.Font.GothamMedium
+footer.TextSize = 10
+footer.TextXAlignment = Enum.TextXAlignment.Left
+footer.ZIndex = 5
+footer.Parent = main
+
+-- Toasts
+local toasts = Instance.new("Frame")
+toasts.Size = UDim2.fromOffset(260, 200)
+toasts.Position = UDim2.new(1, -280, 1, -220)
+toasts.BackgroundTransparency = 1
+toasts.ZIndex = 10
+toasts.Parent = gui
+local toastLayout = Instance.new("UIListLayout")
+toastLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+toastLayout.Padding = UDim.new(0, 6)
+toastLayout.Parent = toasts
+
+function toast(text, color)
+    local t = Instance.new("Frame")
+    t.Size = UDim2.new(1, 0, 0, 34)
+    t.BackgroundColor3 = Theme.Panel
+    t.BorderSizePixel = 0
+    t.ZIndex = 11
+    t.Parent = toasts
+    corner(t, 8)
+    stroke(t, color or Theme.Accent, 1)
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.fromOffset(6, 6)
+    dot.Position = UDim2.new(0, 10, 0.5, -3)
+    dot.BackgroundColor3 = color or Theme.Accent
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 12
+    dot.Parent = t
+    corner(dot, 3)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -30, 1, 0)
+    lbl.Position = UDim2.fromOffset(24, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = Theme.Text
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.ZIndex = 12
+    lbl.Parent = t
+    t.BackgroundTransparency = 1
+    t.Position = UDim2.new(0, 30, 0, 0)
+    tween(t, { BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0, 0) }, 0.2)
+    task.delay(2.2, function()
+        tween(t, { BackgroundTransparency = 1, Position = UDim2.new(0, 30, 0, 0) }, 0.2)
+        task.wait(0.25)
+        t:Destroy()
+    end)
+end
+
+-- Dragging
 local dragging, dragInput, dragStart, startPos
-main.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+    or input.UserInputType == Enum.UserInputType.MouseButton1 then
         dragging = true
         dragStart = input.Position
         startPos = main.Position
     end
 end)
-main.InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+titleBar.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+    or input.UserInputType == Enum.UserInputType.MouseMovement then
         dragInput = input
     end
 end)
 UserInputService.InputChanged:Connect(function(input)
     if input == dragInput and dragging then
         local delta = input.Position - dragStart
-        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+                                  startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+    or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if dragging then dragging = false end
     end
 end)
 
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, 0, 0, 40)
-title.BackgroundColor3 = Color3.fromRGB(80, 20, 140)
-title.Text = "Alex Void Gang"
-title.TextColor3 = Color3.new(1,1,1)
-title.Font = Enum.Font.GothamBold
-title.Parent = main
-Instance.new("UICorner", title).CornerRadius = UDim.new(0, 12)
-
-toggleBtn.MouseButton1Click:Connect(function() main.Visible = not main.Visible end)
-
-local function makeBtn(text, y)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -20, 0, 38)
-    b.Position = UDim2.fromOffset(10, y)
-    b.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-    b.Text = text
-    b.TextColor3 = Color3.fromRGB(120, 120, 120)
-    b.Font = Enum.Font.GothamBold
-    b.TextSize = 14
-    b.Parent = main
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-    return b
+local function togglePanel(show)
+    if show then
+        main.Visible = true
+        main.Size = UDim2.fromOffset(300, 460)
+        tween(main, { Size = UDim2.fromOffset(320, 480) }, 0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    else
+        tween(main, { Size = UDim2.fromOffset(300, 460) }, 0.15)
+        task.wait(0.15)
+        main.Visible = false
+    end
 end
+toggleBtn.MouseButton1Click:Connect(function() togglePanel(not main.Visible) end)
 
-local farmBtn = makeBtn("AUTO FARM: OFF", 50)
-local afkBtn = makeBtn("AFK: OFF", 95)
-local tapBtn = makeBtn("PERFECT 20: ON", 140)
-
-farmBtn.MouseButton1Click:Connect(function()
-    if autoFarmEnabled then stopAutoFarm() farmBtn.Text = "AUTO FARM: OFF" farmBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-    else startAutoFarm() farmBtn.Text = "AUTO FARM: ON" farmBtn.BackgroundColor3 = Color3.fromRGB(80, 200, 120) end
+-- Panic key
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == CONFIG.PanicKey then
+        gui.Enabled = not gui.Enabled
+        if gui.Enabled then toast("UI shown", Theme.Success) end
+    end
 end)
 
-afkBtn.MouseButton1Click:Connect(function()
+-- Wire rows
+farmRow.MouseButton1Click:Connect(function()
+    if autoFarmEnabled then
+        stopAutoFarm(); farmSet(false)
+        statusDot.BackgroundColor3 = Theme.TextMuted
+        statusGlow.Color = Theme.TextMuted
+        toast("Auto Farm OFF", Theme.Danger)
+    else
+        startAutoFarm(); farmSet(true)
+        statusDot.BackgroundColor3 = Theme.Success
+        statusGlow.Color = Theme.Success
+        toast("Auto Farm ON", Theme.Success)
+    end
+end)
+afkRow.MouseButton1Click:Connect(function()
     afkEnabled = not afkEnabled
-    afkBtn.Text = afkEnabled and "AFK: ON" or "AFK: OFF"
-    afkBtn.BackgroundColor3 = afkEnabled and Color3.fromRGB(80, 200, 120) or Color3.fromRGB(60, 60, 60)
+    afkSet(afkEnabled)
+    toast(afkEnabled and "AFK ON" or "AFK OFF", afkEnabled and Theme.Success or Theme.Danger)
+    saveConfig()
 end)
-
-tapBtn.MouseButton1Click:Connect(function()
+tapRow.MouseButton1Click:Connect(function()
     tapEnabled = not tapEnabled
-    tapBtn.Text = tapEnabled and "PERFECT 20: ON" or "PERFECT 20: OFF"
-    tapBtn.BackgroundColor3 = tapEnabled and Color3.fromRGB(80, 200, 120) or Color3.fromRGB(60, 60, 60)
+    tapSet(tapEnabled)
     toggleTrueAutoTap(tapEnabled)
+    toast(tapEnabled and "Perfect 20 ON" or "Perfect 20 OFF", tapEnabled and Theme.Success or Theme.Danger)
+    saveConfig()
 end)
 
+-- Restore persisted state into UI
+task.spawn(function()
+    task.wait(0.2)
+    if afkEnabled then afkSet(true) end
+    if tapEnabled then tapSet(true); toggleTrueAutoTap(true) end
+    _applyThemeRef(CONFIG.Theme)
+    showTab("Main")
+end)
+
+-- AFK idle
 player.Idled:Connect(function()
     if afkEnabled then
         VirtualUser:CaptureController()
         VirtualUser:ClickButton2(Vector2.new())
     end
+end)
+
+-- Live stats
+task.spawn(function()
+    while gui.Parent do
+        local fps = math.floor(1 / math.max(RunService.RenderStepped:Wait(), 0.001))
+        local ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue())
+        local uptime = os.clock() - sessionStart
+        local mins = math.floor(uptime / 60)
+        local secs = math.floor(uptime % 60)
+        local mem = math.floor(Stats:GetTotalMemoryUsageMb())
+        fpsLine.Text  = "FPS: " .. fps
+        pingLine.Text = "Ping: " .. ping .. " ms"
+        timeLine.Text = string.format("Playtime: %d:%02d", mins, secs)
+        memLine.Text  = "Memory: " .. mem .. " MB"
+        actLbl.Text  = "◉ " .. lastActivity
+        throwLbl.Text = "Throws: " .. throwCount
+    end
+end)
+
+-- Entrance
+main.Size = UDim2.fromOffset(300, 460)
+tween(main, { Size = UDim2.fromOffset(320, 480) }, 0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+
+task.spawn(function()
+    task.wait(0.6)
+    toast("Alex Void Gang v4 loaded", Theme.Success)
 end)
